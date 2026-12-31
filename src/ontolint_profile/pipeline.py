@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, overload
 
 from rdflib import RDF, Dataset, Graph
+from rdflib.exceptions import ParserError
 from rdflib.util import guess_format
 
 from ._isolation import no_external_access
@@ -40,6 +41,7 @@ from .shapes import profile_shapes
 from .xsd import exact_lexical_forms
 
 _QUAD_FORMATS = frozenset({"trig", "nquads", "trix"})
+_TURTLE_FORMATS = frozenset({"turtle", "n3", "trig"})
 # The adapter's declaration, in the vocabulary of the context: a store that answers with its inferred triples hands
 # over materialized data.
 _ADAPTER_INFERENCE: dict[str, InputInference] = {
@@ -101,10 +103,24 @@ def _read(path: Path, base: str | None) -> tuple[bytes, str, InputInfo]:
     return raw, rdf_format, info
 
 
+def _parse(graph: Graph, raw: bytes, rdf_format: str, info: InputInfo) -> None:
+    with _parsing():
+        # Malformed Turtle (and its N3/TriG relatives) can raise IndexError or AssertionError
+        # from rdflib's notation3 parser rather than a syntax/parse exception. Translate only
+        # at the parser boundary, leaving other exceptions and the input-access guard intact.
+        try:
+            graph.parse(data=raw, format=rdf_format, publicID=info.base_iri)
+        except (IndexError, AssertionError, SyntaxError, ParserError) as error:
+            if rdf_format not in _TURTLE_FORMATS:
+                raise
+            detail = " ".join(str(error).splitlines()) or type(error).__name__
+            raise ValueError(f"{info.identifier}: invalid {rdf_format} input: {detail}") from error
+
+
 def _load(path: Path, base: str | None = None) -> tuple[Graph, InputInfo]:
     raw, rdf_format, info = _read(path, base)
-    with _parsing():
-        graph = Graph().parse(data=raw, format=rdf_format, publicID=info.base_iri)
+    graph = Graph()
+    _parse(graph, raw, rdf_format, info)
     return graph, info
 
 
@@ -115,11 +131,11 @@ def _load_data(path: Path, base: str | None = None) -> tuple[Graph, Dataset | No
     """
     raw, rdf_format, info = _read(path, base)
     if rdf_format not in _QUAD_FORMATS:
-        with _parsing():
-            return Graph().parse(data=raw, format=rdf_format, publicID=info.base_iri), None, info
+        graph = Graph()
+        _parse(graph, raw, rdf_format, info)
+        return graph, None, info
     dataset = Dataset()
-    with _parsing():
-        dataset.parse(data=raw, format=rdf_format, publicID=info.base_iri)
+    _parse(dataset, raw, rdf_format, info)
     union = Graph()
     for named in dataset.graphs():
         for triple in named:

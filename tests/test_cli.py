@@ -58,3 +58,41 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
         main(["--version"])
     assert exit_info.value.code == 0
     assert capsys.readouterr().out.strip() == f"ontolint-profile {__version__}"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [("ontology", "ttl"), ("data", "ttl"), ("shapes", "ttl"), ("data", "n3"), ("data", "trig")],
+)
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        "@@@",
+        "@prefix",
+        "@prefix e: <x:> . e:a e:b",
+        '@prefix e: <x:> . e:a e:b "unterminated',
+        "@prefix e: <x:> . e:a e:b .",
+    ],
+)
+def test_malformed_turtle_names_file_without_traceback(
+    case: tuple[str, str],
+    malformed: str,
+    files: tuple[str, str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    role, extension = case
+    junk = tmp_path / f"malformed.{extension}"
+    junk.write_text(malformed)
+    paths = {"ontology": files[0], "data": files[1], role: str(junk)}
+    args = ["population"]
+    for name, path in paths.items():
+        args.extend([f"--{name}", path])
+
+    assert main(args) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error: ")
+    assert str(junk) in captured.err
+    assert "Traceback" not in captured.err
+    assert len(captured.err.splitlines()) == 1
